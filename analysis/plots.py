@@ -7,19 +7,27 @@ Uso:
 La cartella di default e' `output`. I grafici (PNG) vengono scritti in `<cartella_output>/plots/`; la tabella per release
 in `<cartella_output>/`, accanto agli altri CSV.
 
-Ogni esperimento (classificatore, feature selection, balancing e, per IBk, valore di k) ha un solo risultato per
-validazione: nella 10x10 CV la media delle metriche sui 100 fold di test, nell'ordered holdout il valore sul test.
+Il validation serve a scegliere, il test a misurare le ricette scelte. I valori sul test delle altre ricette non
+entrano nella scelta: servono solo a verificare quanto la scelta e' robusta. Ogni grafico ha un pannello per metrica e
+una riga per ricetta:
+  validazione_cv.png        le 18 configurazioni sulle 100 validation interne della CV (un box per configurazione);
+                            per IBk i valori del k migliore di ogni configurazione; tra parentesi i fold in cui la
+                            configurazione e' scelta (per IBk con qualunque k)
+  validazione_holdout.png   le 18 configurazioni sul validation dell'holdout (release 8-9, un valore ciascuna); per
+                            IBk i valori del k migliore; cerchiata la configurazione scelta
+  test.png                  la ricetta scelta per ogni classificatore sul test: box sui 100 fold di test della CV
+                            (la ricetta puo' cambiare da un fold all'altro) e rombo per il test dell'holdout
+  robustezza_cv.png         come validazione_cv.png, ma sui fold di test: tutte le configurazioni (per IBk con lo
+                            stesso k mostrato sul validation), per vedere se la scelta regge sul test
+  robustezza_holdout.png    come validazione_holdout.png, ma sul test dell'holdout (release 10-11)
 
-Figure prodotte (per <validazione> = cv, holdout):
-  risultati_<validazione>.png         Kappa, AUC e NPofB20 delle 18 configurazioni; per IBk un punto per ogni k
-  risultati_<validazione>_altre.png   Accuracy, Precision, Recall e NPofB10 (appendice)
-  ibk_k.png                           IBk: metriche al variare di k, per ogni coppia di tecniche
-  effetto_tecniche.png                differenza di ogni configurazione rispetto alla baseline del classificatore
-  cv_vs_holdout.png                   Kappa e NPofB20 dei 60 esperimenti: CV contro holdout
-  holdout_per_release.png             metriche sul test separate per release (le baseline dei classificatori)
+Il k migliore di una configurazione di IBk e' quello con la Kappa piu' alta sul validation (nella CV in media sui
+fold); a parita' AUC piu' alta, poi il k piu' piccolo. Il valore di k non compare nei grafici: nella CV la scelta
+avviene fold per fold e il k scelto puo' essere diverso da quello mostrato.
 
 Tabella prodotta in <cartella_output>/:
-  holdout_per_release.csv             le stesse metriche per tutti gli esperimenti e il riferimento senza modello
+  holdout_per_release.csv   le metriche delle ricette scelte su ogni release di test dell'holdout e il riferimento
+                            senza modello
 """
 
 import sys
@@ -31,14 +39,13 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
-from matplotlib.colors import LinearSegmentedColormap, TwoSlopeNorm  # noqa: E402
 from matplotlib.lines import Line2D  # noqa: E402
+from matplotlib.patches import Patch  # noqa: E402
 
 # ---------------------------------------------------------------- stile
 
 CLASSIFIERS = ["RandomForest", "NaiveBayes", "IBk"]
 COLORS = {"RandomForest": "#257de0", "NaiveBayes": "#f47230", "IBk": "#00b894"}
-BALANCING_COLORS = {"NONE": "#008a17", "UNDERSAMPLING": "#6a4ce2", "SMOTE": "#ec4647"}
 TEXT = "#191919"
 TEXT_2 = "#666666"
 GRID = "#e6e6e6"
@@ -49,7 +56,10 @@ MAIN_METRICS = ["Kappa", "AUC", "NPofB20"]
 OTHER_METRICS = ["Accuracy", "Precision", "Recall", "NPofB10"]
 FEATURE_SELECTION = ["NONE", "CFS"]
 BALANCING = ["NONE", "UNDERSAMPLING", "SMOTE"]
-VALIDATIONS = {"cv": "10×10 CV (media sui 100 fold di test)", "holdout": "Ordered holdout (test: release 10–11)"}
+PANEL_METRICS = MAIN_METRICS + OTHER_METRICS
+# box orizzontali: "orientation" da matplotlib 3.10, prima "vert" (deprecato dalla 3.11)
+HORIZONTAL = ({"orientation": "horizontal"}
+              if tuple(int(x) for x in matplotlib.__version__.split(".")[:2]) >= (3, 10) else {"vert": False})
 
 plt.rcParams.update({
     "figure.dpi": 110,
@@ -100,15 +110,6 @@ def select(df, classifier, fs, balancing, k=None):
     return rows
 
 
-def k_values(df):
-    return sorted(int(k) for k in df[df.Classifier == "IBk"].K.unique())
-
-
-def legend_handles():
-    return [Line2D([0], [0], marker="o", linestyle="", markersize=7, markerfacecolor=COLORS[c],
-                   markeredgecolor=COLORS[c], label=c) for c in CLASSIFIERS]
-
-
 # ---------------------------------------------------------------- lettura
 
 def read(out, name):
@@ -117,14 +118,6 @@ def read(out, name):
         sys.exit(f"File mancante: {path} (eseguire prima il passo ml)")
     # round_trip: legge i double esattamente come li ha scritti Java (serve ai pareggi di AUC e NPofBX)
     return pd.read_csv(path, na_values="?", dtype={"K": str}, keep_default_na=False, float_precision="round_trip")
-
-
-def results(out):
-    """Risultati delle due validazioni con le stesse colonne: una per metrica e i riferimenti di NPofBX."""
-    cv = read(out, "ml_cv_results.csv")
-    for m in METRICS:
-        cv[m] = cv[f"{m}_Mean"]
-    return {"cv": cv, "holdout": read(out, "ml_holdout_results.csv")}
 
 
 def release_names(out):
@@ -195,180 +188,184 @@ def smallest_first(g, percent):
 
 
 def check_against_java(pred, holdout):
-    """Le metriche ricalcolate dalle predizioni devono coincidere con ml_holdout_results.csv."""
+    """Le metriche ricalcolate dalle predizioni devono coincidere con ml_holdout_test.csv."""
     for row in holdout.itertuples():
         g = select(pred, row.Classifier, row.FeatureSelection, row.Balancing, row.K)
         m = PredictionMetrics(g).compute()
         for metric in METRICS:
             expected = getattr(row, metric)
             if not np.isclose(m[metric], expected, atol=1e-5, equal_nan=True):
-                sys.exit(f"Valore diverso da ml_holdout_results.csv: {row.Classifier}/{row.FeatureSelection}/"
+                sys.exit(f"Valore diverso da ml_holdout_test.csv: {row.Classifier}/{row.FeatureSelection}/"
                          f"{row.Balancing}/k={row.K} {metric}: {m[metric]} != {expected}")
+
+
+# ---------------------------------------------------------------- scelta del k da mostrare per IBk
+
+def best_k(validation):
+    """Per ogni configurazione di IBk, il k con la Kappa media piu' alta sul validation (a parita' AUC, poi k piu'
+    piccolo). Restituisce {(feature selection, balancing): k}."""
+    ibk = validation[validation.Classifier == "IBk"]
+    means = ibk.groupby(["FeatureSelection", "Balancing", "K"])[["Kappa", "AUC"]].mean().reset_index()
+    means["k"] = means.K.astype(int)
+    best = {}
+    for (fs, b), g in means.groupby(["FeatureSelection", "Balancing"]):
+        g = g.sort_values(["Kappa", "AUC", "k"], ascending=[False, False, True])
+        best[(fs, b)] = g.K.iloc[0]
+    return best
+
+
+def shown_recipes(ks):
+    """Le 18 righe del grafico: (classificatore, feature selection, balancing, K), con il k migliore per IBk."""
+    return [(c, fs, b, ks[(fs, b)] if c == "IBk" else "-") for c, fs, b in configurations()]
 
 
 # ---------------------------------------------------------------- figure
 
-def fig_results(res, metrics, name, title, out):
-    """Una riga per configurazione; per IBk un punto per ogni k, uniti da una linea."""
-    fig, axes = plt.subplots(1, len(metrics), figsize=(3.4 * len(metrics) + 1.8, 6.0), sharey=True)
-    axes = np.atleast_1d(axes)
-    ys, labels = [], []
-    y = 0
-    for c in CLASSIFIERS:
-        for fs in FEATURE_SELECTION:
-            for b in BALANCING:
-                ys.append(y)
-                labels.append(config_label(fs, b))
-                y -= 1
-        y -= 0.7
-    for ax, metric in zip(axes, metrics):
-        for yy, (c, fs, b) in zip(ys, configurations()):
-            rows = select(res, c, fs, b)
-            values = rows[metric].to_numpy(dtype=float)
-            if c == "IBk":
-                ax.plot([values.min(), values.max()], [yy, yy], color=COLORS[c], linewidth=1, alpha=0.6)
-                ax.plot(values, [yy] * len(values), "o", markersize=4.5, markerfacecolor="white",
-                        markeredgecolor=COLORS[c], markeredgewidth=1.2)
-            else:
-                ax.plot(values, [yy], "o", markersize=7, markerfacecolor=COLORS[c], markeredgecolor="white",
-                        markeredgewidth=1)
-        if metric.startswith("NPofB"):
-            x = metric[5:]
-            ax.axvline(res[f"SmallestFirstNPofB{x}"].iloc[0], color=REFERENCE, linestyle="--", linewidth=1)
-            ax.axvline(res[f"OptimalNPofB{x}"].iloc[0], color=REFERENCE, linestyle=":", linewidth=1.2)
-        ax.set_title(metric)
-        ax.grid(axis="y", visible=False)
-    axes[0].set_yticks(ys, labels)
-    for c, start in zip(CLASSIFIERS, ys[::6]):
-        axes[0].annotate(c, xy=(0, start + 0.75), xycoords=("axes fraction", "data"), xytext=(-6, 0),
-                         textcoords="offset points", ha="right", va="center", fontweight="bold", color=TEXT,
-                         annotation_clip=False)
-    handles = legend_handles() + [
-        Line2D([0], [0], marker="o", linestyle="-", markersize=4.5, markerfacecolor="white",
-               markeredgecolor=COLORS["IBk"], color=COLORS["IBk"], linewidth=1,
-               label="IBk: un punto per ogni k (dettaglio in ibk_k.png)")]
-    if any(m.startswith("NPofB") for m in metrics):
-        handles += [Line2D([0], [0], color=REFERENCE, linestyle="--", label="Prima le classi più piccole"),
-                    Line2D([0], [0], color=REFERENCE, linestyle=":", label="Ottimo")]
-    fig.legend(handles=handles, loc="lower center", ncol=3, bbox_to_anchor=(0.5, -0.08), fontsize=8.5)
+def row_positions(groups):
+    """Posizioni verticali: una riga per elemento, con uno spazio tra i classificatori."""
+    ys, y, starts = [], 0.0, {}
+    for c, n in groups:
+        starts[c] = y
+        for _ in range(n):
+            ys.append(y)
+            y -= 1
+        y -= 0.8
+    return ys, starts
+
+
+def label_axes(ax, ys, labels, starts):
+    ax.set_yticks(ys, labels)
+    for c, start in starts.items():
+        ax.annotate(c, xy=(0, start + 0.8), xycoords=("axes fraction", "data"), xytext=(-6, 0),
+                    textcoords="offset points", ha="right", va="center", fontweight="bold", color=TEXT,
+                    annotation_clip=False)
+
+
+def draw_box(ax, values, y, color, height=0.6):
+    values = values[~np.isnan(values)]
+    if len(values) == 0:
+        return
+    bp = ax.boxplot(values, positions=[y], widths=height, patch_artist=True, **HORIZONTAL,
+                    medianprops=dict(color=TEXT, linewidth=1.2), whiskerprops=dict(color=color),
+                    capprops=dict(color=color),
+                    flierprops=dict(marker="o", markersize=2.5, markerfacecolor=color, markeredgecolor="none",
+                                    alpha=0.6))
+    for box in bp["boxes"]:
+        box.set(facecolor=color, alpha=0.35, edgecolor=color)
+    ax.plot(values.mean(), y, "o", markersize=4, markerfacecolor="white", markeredgecolor=TEXT, zorder=3)
+
+
+def reference_lines(ax, df, metric):
+    if metric.startswith("NPofB"):
+        level = metric[5:]
+        ax.axvline(df[f"SmallestFirstNPofB{level}"].mean(), color=REFERENCE, linestyle="--", linewidth=1)
+
+
+def finish(fig, axes, legend_handles_, title, note, out, name):
+    info = axes[-1]
+    info.axis("off")
+    info.legend(handles=legend_handles_, loc="upper left", fontsize=8.5, borderaxespad=0)
+    if note:
+        info.text(0, 0.42, note, transform=info.transAxes, va="top", fontsize=8.5, color=TEXT, linespacing=1.5)
     fig.suptitle(title, fontsize=11, x=0.01, ha="left")
     fig.tight_layout()
     fig.savefig(out / name)
     plt.close(fig)
 
 
-def fig_ibk(res, out):
-    ks = k_values(res["holdout"])
-    fig, axes = plt.subplots(2, 3, figsize=(12, 6.6), sharex=True)
-    for row, (key, title) in enumerate(VALIDATIONS.items()):
-        for col, metric in enumerate(MAIN_METRICS):
-            ax = axes[row, col]
-            for fs in FEATURE_SELECTION:
-                for b in BALANCING:
-                    rows = select(res[key], "IBk", fs, b)
-                    rows = rows.assign(k=rows.K.astype(int)).sort_values("k")
-                    ax.plot(rows.k, rows[metric], linestyle="--" if fs == "CFS" else "-",
-                            marker="s" if fs == "CFS" else "o", markersize=4, linewidth=1.6,
-                            color=BALANCING_COLORS[b])
-            if metric.startswith("NPofB"):
-                ax.axhline(res[key][f"SmallestFirstNPofB{metric[5:]}"].iloc[0], color=REFERENCE, linestyle=":",
-                           linewidth=1)
-            ax.set_title(f"{metric} · {'CV' if key == 'cv' else 'holdout'}", loc="left")
-            ax.set_xticks(ks)
-            if row == 1:
-                ax.set_xlabel("k")
-    handles = [Line2D([0], [0], color=BALANCING_COLORS[b], linewidth=2, label=config_label("NONE", b)
-                      .replace("Baseline", "Nessun balancing")) for b in BALANCING]
-    handles += [Line2D([0], [0], color=TEXT_2, linestyle="-", marker="o", markersize=4, label="Senza feature selection"),
-                Line2D([0], [0], color=TEXT_2, linestyle="--", marker="s", markersize=4, label="CFS"),
-                Line2D([0], [0], color=REFERENCE, linestyle=":", label="Prima le classi più piccole (NPofB20)")]
-    fig.legend(handles=handles, loc="lower center", ncol=3, bbox_to_anchor=(0.5, -0.06), fontsize=8.5)
-    fig.suptitle("IBk: effetto di k per ogni coppia di tecniche (riga in alto: 10×10 CV; in basso: ordered holdout)",
-                 fontsize=11, x=0.01, ha="left")
-    fig.tight_layout()
-    fig.savefig(out / "ibk_k.png")
-    plt.close(fig)
-
-
-def technique_effects(res):
-    """Differenza configurazione - baseline dello stesso classificatore (per IBk a parita' di k, poi media sui k)."""
-    rows = []
-    for c in CLASSIFIERS:
-        for fs in FEATURE_SELECTION:
-            for b in BALANCING:
-                if fs == "NONE" and b == "NONE":
-                    continue
-                diffs = []
-                for metric in METRICS:
-                    conf = select(res, c, fs, b).set_index("K")[metric]
-                    base = select(res, c, "NONE", "NONE").set_index("K")[metric]
-                    diffs.append((conf - base.reindex(conf.index)).mean())
-                rows.append(((c, fs, b), diffs))
-    return rows
-
-
-def fig_techniques(res, out):
-    cmap = LinearSegmentedColormap.from_list("div", ["#a32a2b", "#ec4647", "#efefef", "#257de0", "#0f4a96"])
-    norm = TwoSlopeNorm(vmin=-0.3, vcenter=0, vmax=0.3)
-    fig, axes = plt.subplots(1, 2, figsize=(13, 5.4), sharey=True)
+def fig_validation(validation, cv, title, out, name, ks, kind="validation"):
+    """Un pannello per metrica, una riga per configurazione (IBk con il k migliore sul validation, ks): box sui fold
+    della CV oppure il valore dell'holdout. Si usa anche per i valori sul test (kind = "test")."""
+    recipes = shown_recipes(ks)
+    ys, starts = row_positions([(c, 6) for c in CLASSIFIERS])
     labels = []
-    for ax, (key, title) in zip(axes, VALIDATIONS.items()):
-        effects = technique_effects(res[key])
-        grid = np.array([d for _, d in effects])
-        labels = [f"{c}{' (media sui k)' if c == 'IBk' else ''} · {config_label(fs, b)}" for (c, fs, b), _ in effects]
-        ax.imshow(grid, cmap=cmap, norm=norm, aspect="auto")
-        for i in range(grid.shape[0]):
-            for j in range(grid.shape[1]):
-                v = grid[i, j]
-                ax.text(j, i, "0.000" if round(v, 3) == 0 else f"{v:+.3f}", ha="center", va="center", fontsize=8,
-                        color="white" if abs(v) > 0.12 else TEXT)
-        for k in (5, 10):
-            ax.axhline(k - 0.5, color="white", linewidth=3)
-        ax.set_xticks(range(len(METRICS)), METRICS, rotation=30, ha="right")
-        ax.set_title(title, loc="left")
-        ax.grid(False)
-        ax.spines[:].set_visible(False)
-        ax.tick_params(length=0)
-    axes[0].set_yticks(range(len(labels)), labels)
-    sm = plt.cm.ScalarMappable(cmap=cmap, norm=norm)
-    cb = fig.colorbar(sm, ax=axes, fraction=0.025, pad=0.02)
-    cb.set_label("Differenza rispetto alla baseline dello stesso classificatore")
-    cb.outline.set_visible(False)
-    fig.suptitle("Effetto di feature selection e balancing (configurazione − baseline; per IBk a parità di k, "
-                 "media sugli 8 valori)", fontsize=11, x=0.01, ha="left")
-    fig.savefig(out / "effetto_tecniche.png")
-    plt.close(fig)
+    for c, fs, b, k in recipes:
+        label = config_label(fs, b)                           # senza k: il k mostrato non e' quello scelto
+        chosen = int((select(validation, c, fs, b).Chosen == "yes").sum())   # per IBk con qualunque k
+        labels.append(f"{label}  [{chosen}]" if cv else label)
+    fig, axes = plt.subplots(2, 4, figsize=(15, 10.5), sharey=True)
+    axes = axes.ravel()
+    for ax, metric in zip(axes, PANEL_METRICS):
+        for y, (c, fs, b, k) in zip(ys, recipes):
+            rows = select(validation, c, fs, b, None if k == "-" else k)
+            values = rows[metric].to_numpy(dtype=float)
+            if cv:
+                draw_box(ax, values, y, COLORS[c])
+            else:
+                ax.plot(values, [y] * len(values), "o", markersize=7, markerfacecolor=COLORS[c],
+                        markeredgecolor="white", markeredgewidth=1)
+                if (select(validation, c, fs, b).Chosen == "yes").any():
+                    ax.plot(values, [y] * len(values), "o", markersize=13, markerfacecolor="none",
+                            markeredgecolor=TEXT, markeredgewidth=1.2)
+        reference_lines(ax, validation, metric)
+        ax.set_title(metric)
+        ax.grid(axis="y", visible=False)
+    for ax in axes[::4]:
+        label_axes(ax, ys, labels, starts)
+    axes[-1].tick_params(labelleft=False)
+    if cv:
+        n = validation.groupby(["Repetition", "Fold"]).ngroups
+        unit = "validation" if kind == "validation" else "fold di test"
+        handles = [Patch(facecolor=COLORS[c], alpha=0.5, edgecolor=COLORS[c], label=f"{c}: {n} {unit}")
+                   for c in CLASSIFIERS]
+        handles.append(Line2D([0], [0], marker="o", linestyle="", markersize=5, markerfacecolor="white",
+                              markeredgecolor=TEXT, label="Media sui fold"))
+        note = (f"[n] = fold in cui la configurazione è scelta\nsul validation (su {n}; per IBk con qualunque k)\n"
+                "IBk: per ogni configurazione i valori del k\ncon la Kappa media più alta sul validation")
+    else:
+        handles = [Line2D([0], [0], marker="o", linestyle="", markersize=7, markerfacecolor=COLORS[c],
+                          markeredgecolor="white", label=c) for c in CLASSIFIERS]
+        handles.append(Line2D([0], [0], marker="o", linestyle="", markersize=11, markerfacecolor="none",
+                              markeredgecolor=TEXT, label="Configurazione scelta"))
+        note = ("Cerchio: configurazione scelta sul validation\n(per IBk con qualunque k)\n"
+                "IBk: per ogni configurazione i valori del k\ncon la Kappa più alta sul validation")
+    handles.append(Line2D([0], [0], color=REFERENCE, linestyle="--", label="Prima le classi più piccole"))
+    if kind == "test":
+        note += "\n\nValori sul test: solo per verificare la\nrobustezza della scelta, non per scegliere"
+    finish(fig, axes, handles, title, note, out, name)
 
 
-def fig_cv_vs_holdout(res, out):
-    cv = res["cv"].set_index(["Classifier", "FeatureSelection", "Balancing", "K"])
-    ho = res["holdout"].set_index(["Classifier", "FeatureSelection", "Balancing", "K"])
-    fig, axes = plt.subplots(1, 2, figsize=(10, 4.8))
-    for ax, metric in zip(axes, ("Kappa", "NPofB20")):
-        x = cv[metric]
-        y = ho[metric].reindex(x.index)
-        for c in CLASSIFIERS:
-            sel = x.index.get_level_values(0) == c
-            ax.plot(x[sel], y[sel], "o", markersize=6 if c != "IBk" else 4.5,
-                    markerfacecolor=COLORS[c], markeredgecolor="white", markeredgewidth=0.8)
-        lo = min(x.min(), y.min()) - 0.03
-        hi = max(x.max(), y.max()) + 0.03
-        ax.plot([lo, hi], [lo, hi], color=REFERENCE, linestyle="--", linewidth=1)
-        ax.annotate("CV = holdout", xy=(lo + 0.62 * (hi - lo), lo + 0.62 * (hi - lo)), xytext=(6, -6),
-                    textcoords="offset points", ha="left", va="top", rotation=45, rotation_mode="anchor",
-                    color=TEXT_2, fontsize=8)
-        rho = x.corr(y, method="spearman")
-        ax.set_title(f"{metric}   (Spearman ρ = {rho:.2f})", loc="left")
-        ax.set_xlabel("Media sui 100 fold della CV")
-        ax.set_ylabel("Test dell'holdout (release 10–11)")
-        ax.set_xlim(lo, hi)
-        ax.set_ylim(lo, hi)
-        ax.set_aspect("equal")
-    axes[1].legend(handles=legend_handles(), loc="lower right")
-    fig.suptitle(f"I {len(x)} esperimenti: CV contro ordered holdout", fontsize=11, x=0.01, ha="left")
-    fig.tight_layout()
-    fig.savefig(out / "cv_vs_holdout.png")
-    plt.close(fig)
+def fig_test(test_cv, test_holdout, out):
+    """Un pannello per metrica, una riga per classificatore: box sui fold di test della CV (ricetta scelta in ogni
+    fold) e rombo per il test dell'holdout (ricetta scelta sul validation 8-9)."""
+    ys, _ = row_positions([(c, 1) for c in CLASSIFIERS])
+    fig, axes = plt.subplots(2, 4, figsize=(15, 7.2), sharey=True)
+    axes = axes.ravel()
+    for ax, metric in zip(axes, PANEL_METRICS):
+        for y, c in zip(ys, CLASSIFIERS):
+            draw_box(ax, test_cv[test_cv.Classifier == c][metric].to_numpy(dtype=float), y + 0.17, COLORS[c],
+                     height=0.3)
+            h = test_holdout[test_holdout.Classifier == c][metric].to_numpy(dtype=float)
+            ax.plot(h, [y - 0.22] * len(h), "D", markersize=8, markerfacecolor=COLORS[c], markeredgecolor="white",
+                    markeredgewidth=1, zorder=3)
+        if metric.startswith("NPofB"):
+            level = metric[5:]
+            ax.axvline(test_cv[f"SmallestFirstNPofB{level}"].mean(), color=REFERENCE, linestyle="--", linewidth=1)
+            ax.axvline(test_holdout[f"SmallestFirstNPofB{level}"].iloc[0], color=REFERENCE, linestyle=":",
+                       linewidth=1.2)
+        ax.set_title(metric)
+        ax.grid(axis="y", visible=False)
+        ax.set_ylim(ys[-1] - 0.6, ys[0] + 0.6)
+    for ax in axes[::4]:
+        ax.set_yticks(ys, CLASSIFIERS)
+    n = test_cv.groupby(["Repetition", "Fold"]).ngroups
+    handles = [Patch(facecolor=COLORS[c], alpha=0.5, edgecolor=COLORS[c], label=f"{c}: {n} fold di test della CV")
+               for c in CLASSIFIERS]
+    handles += [Line2D([0], [0], marker="o", linestyle="", markersize=5, markerfacecolor="white",
+                       markeredgecolor=TEXT, label="Media sui fold della CV"),
+                Line2D([0], [0], marker="D", linestyle="", markersize=7, markerfacecolor=TEXT_2,
+                       markeredgecolor="white", label="Test dell'holdout"),
+                Line2D([0], [0], color=REFERENCE, linestyle="--", label="Prima le classi più piccole (CV)"),
+                Line2D([0], [0], color=REFERENCE, linestyle=":", label="Prima le classi più piccole (holdout)")]
+    lines = ["Configurazioni scelte sul validation"]
+    for c in CLASSIFIERS:
+        h = test_holdout[test_holdout.Classifier == c].iloc[0]
+        counts = test_cv[test_cv.Classifier == c].groupby(["FeatureSelection", "Balancing"]).size()
+        (fs, b), m = counts.idxmax(), counts.max()
+        lines += [c, f"   holdout: {config_label(h.FeatureSelection, h.Balancing)}",
+                  f"   CV, la più scelta: {config_label(fs, b)} ({m}/{counts.sum()} fold)"]
+    finish(fig, axes, handles, "Test: la ricetta scelta sul validation per ogni classificatore",
+           "\n".join(lines), out, "test.png")
 
 
 def per_release(pred, names):
@@ -386,36 +383,6 @@ def per_release(pred, names):
     return pd.DataFrame(rows)
 
 
-def fig_per_release(table, out):
-    releases = sorted(table.ReleaseID.unique())
-    names = {r: (table[table.ReleaseID == r].Version.iloc[0] or f"Release {r}") for r in releases}
-    baselines = [("RandomForest", "-"), ("NaiveBayes", "-"), ("IBk", "1")]
-    fig, axes = plt.subplots(1, 2, figsize=(9.5, 4.2))
-    for ax, metric in zip(axes, ("Kappa", "NPofB20")):
-        for c, k in baselines:
-            sel = (table.Classifier == c) & (table.FeatureSelection == "NONE") & (table.Balancing == "NONE") \
-                  & (table.K == k)
-            v = [table[sel & (table.ReleaseID == r)][metric].iloc[0] for r in releases]
-            ax.plot(range(len(releases)), v, "-o", color=COLORS[c], linewidth=2, markersize=7,
-                    markeredgecolor="white", markeredgewidth=1)
-            ax.annotate(f"{c} baseline" + (" (k=1)" if c == "IBk" else ""), xy=(len(releases) - 1, v[-1]),
-                        xytext=(8, 0), textcoords="offset points", va="center", fontsize=8, color=TEXT)
-        if metric == "NPofB20":
-            v = [table[(table.ReleaseID == r) & (table.Classifier == "SmallestFirst")][metric].iloc[0]
-                 for r in releases]
-            ax.plot(range(len(releases)), v, "--", color=REFERENCE, linewidth=1.2)
-            ax.annotate("Prima le classi più piccole", xy=(len(releases) - 1, v[-1]), xytext=(8, 0),
-                        textcoords="offset points", va="center", fontsize=8, color=TEXT_2)
-        ax.set_xticks(range(len(releases)), [f"{names[r]}\n(ReleaseID {r})" for r in releases])
-        ax.set_xlim(-0.3, len(releases) - 1 + 1.4)
-        ax.set_title(metric, loc="left")
-        ax.grid(axis="x", visible=False)
-    fig.suptitle("Holdout: baseline dei classificatori su ciascuna release di test", fontsize=11, x=0.01, ha="left")
-    fig.tight_layout()
-    fig.savefig(out / "holdout_per_release.png")
-    plt.close(fig)
-
-
 # ---------------------------------------------------------------- main
 
 def main():
@@ -423,20 +390,29 @@ def main():
     plots = out / "plots"
     plots.mkdir(parents=True, exist_ok=True)
 
-    res = results(out)
+    validation_cv = read(out, "ml_cv_validation.csv")
+    validation_holdout = read(out, "ml_holdout_validation.csv")
+    test_cv = read(out, "ml_cv_test.csv")
+    test_holdout = read(out, "ml_holdout_test.csv")
     pred = read(out, "ml_holdout_predictions.csv")
-    check_against_java(pred, res["holdout"])
+    chosen_cv = test_cv[test_cv.Chosen == "yes"]
+    chosen_holdout = test_holdout[test_holdout.Chosen == "yes"]
+    check_against_java(pred, chosen_holdout)
 
-    for key, title in VALIDATIONS.items():
-        fig_results(res[key], MAIN_METRICS, f"risultati_{key}.png", title, plots)
-        fig_results(res[key], OTHER_METRICS, f"risultati_{key}_altre.png", f"{title}: altre metriche", plots)
-    fig_ibk(res, plots)
-    fig_techniques(res, plots)
-    fig_cv_vs_holdout(res, plots)
+    # il k di IBk da mostrare si decide sul validation e vale anche per i grafici del test
+    ks_cv, ks_holdout = best_k(validation_cv), best_k(validation_holdout)
+    fig_validation(validation_cv, True, "10×10 CV: tutte le ricette sulle validation interne dei fold", plots,
+                   "validazione_cv.png", ks_cv)
+    fig_validation(validation_holdout, False, "Ordered holdout: tutte le ricette sul validation (training release "
+                                              "1–7, validation 8–9)", plots, "validazione_holdout.png", ks_holdout)
+    fig_test(chosen_cv, chosen_holdout, plots)
+    fig_validation(test_cv, True, "10×10 CV: tutte le ricette sui fold di test (robustezza della scelta fatta sul "
+                                  "validation)", plots, "robustezza_cv.png", ks_cv, kind="test")
+    fig_validation(test_holdout, False, "Ordered holdout: tutte le ricette sul test, release 10–11 (robustezza della "
+                                        "scelta fatta sul validation)", plots, "robustezza_holdout.png", ks_holdout, kind="test")
 
-    table = per_release(pred, release_names(out))
-    table.to_csv(out / "holdout_per_release.csv", index=False, float_format="%.6f")
-    fig_per_release(table, plots)
+    per_release(pred, release_names(out)).to_csv(out / "holdout_per_release.csv", index=False,
+                                                 float_format="%.6f")
     print(f"Grafici scritti in {plots.resolve()}, tabella per release in {out.resolve()}")
 
 

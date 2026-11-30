@@ -1,6 +1,7 @@
 package entity;
 
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 
 /**
@@ -9,6 +10,12 @@ import java.util.List;
  */
 public record ModelConfiguration(ClassifierType classifier, FeatureSelectionType featureSelection,
                                  BalancingType balancing) {
+
+    /** Ordine dalla configurazione piu' semplice alla piu' complessa (usato per spareggiare la scelta). */
+    public static final Comparator<ModelConfiguration> SIMPLEST_FIRST = Comparator
+            .comparing(ModelConfiguration::featureSelection)
+            .thenComparing(ModelConfiguration::balancing)
+            .thenComparing(ModelConfiguration::classifier);
 
     /** Le configurazioni di un classificatore, nell'ordine dalla piu' semplice (la baseline) alla piu' complessa. */
     public static List<ModelConfiguration> of(ClassifierType classifier) {

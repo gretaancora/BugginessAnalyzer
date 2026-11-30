@@ -32,6 +32,17 @@ class ReleaseSplitTest {
     }
 
     @Test
+    void openJpaValidationCutsAfterRelease7() {
+        SortedMap<Integer, int[]> train = new TreeMap<>(openJpa().headMap(10));
+        ReleaseSplit s = ReleaseSplit.closestTo(train, 0.8);
+        assertEquals(7, s.lastTrainRelease());
+        assertEquals(6887, s.trainRows());
+        assertEquals(1088, s.trainBuggy());
+        assertEquals(2100, s.evaluationRows());
+        assertEquals(387, s.evaluationBuggy());
+    }
+
+    @Test
     void alwaysLeavesAtLeastOneReleasePerSide() {
         SortedMap<Integer, int[]> m = new TreeMap<>();
         m.put(1, new int[]{10, 1});

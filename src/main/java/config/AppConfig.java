@@ -336,6 +336,7 @@ public final class AppConfig {
                 parseInt("ml.cv.repetitions", optional("ml.cv.repetitions", "10")),
                 parseInt("ml.cv.folds", optional("ml.cv.folds", "10")),
                 parseDouble("ml.holdout.train.fraction", optional("ml.holdout.train.fraction", "0.8")),
+                parseDouble("ml.validation.fraction", optional("ml.validation.fraction", "0.2")),
                 k,
                 parseInt("ml.seed", optional("ml.seed", "1")),
                 threads,

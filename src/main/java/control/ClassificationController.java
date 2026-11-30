@@ -5,6 +5,7 @@ import config.ExperimentSettings;
 import dao.ExperimentResultsDAO;
 import dao.WekaDatasetDAO;
 import entity.ClassDataset;
+import entity.ClassifierType;
 import entity.FoldOutcome;
 import entity.HoldoutOutcome;
 import entity.Metrics;
@@ -26,9 +27,10 @@ import java.util.logging.Logger;
 /**
  * Passo 5 (Milestone 2): confronto di RandomForest, NaiveBayes e IBk sul dataset finale, con e senza feature
  * selection (CFS) e balancing (undersampling, SMOTE), validati con ordered holdout 80-20 per release e con
- * 10x10 cross-validation. Ogni esperimento (configurazione e, per IBk, valore di k) si addestra sul training e si
- * valuta sul test; il risultato e' una riga per esperimento e validazione. L'holdout viene eseguito e scritto per
- * primo (e' veloce).
+ * 10x10 cross-validation. In ogni validazione tutte le ricette (feature selection, balancing e, per IBk, k) si
+ * valutano su un validation set ricavato dal training e per ogni classificatore si sceglie la migliore; poi le
+ * ricette si riaddestrano sul training e si valutano sul test. Contano le ricette scelte: i valori sul test delle
+ * altre servono solo a verificare quanto la scelta e' robusta. Non si sceglie un campione tra i classificatori. L'holdout viene eseguito e scritto per primo (e' piu' veloce).
  */
 public final class ClassificationController {
 
@@ -98,50 +100,91 @@ public final class ClassificationController {
                 + "non sono definite)%n", withMissing, buggyWithMissing));
         sb.append(String.format(Locale.ROOT, "Classi con Size = 0: %d (per NPofBX la densita' usa Size = 1)%n",
                 zeroSize));
-        sb.append(String.format(Locale.ROOT, "Configurazioni: %d; k di IBk: %s; esperimenti: %d; CV %dx%d; thread: %d; "
-                        + "validazioni: %s", ModelConfiguration.all().size(), s.kValues(),
-                Recipe.all(s.kValues()).size(), s.repetitions(), s.folds(), s.threads(),
+        sb.append(String.format(Locale.ROOT, "Configurazioni: %d; k di IBk: %s; esperimenti: %d; CV %dx%d; validation "
+                        + "%.0f%% del training; thread: %d; validazioni: %s", ModelConfiguration.all().size(),
+                s.kValues(), Recipe.all(s.kValues()).size(), s.repetitions(), s.folds(), 100 * s.validationFraction(),
+                s.threads(),
                 (s.runHoldout() ? "holdout " : "") + (s.runCrossValidation() ? "cv" : "")));
         return sb.toString();
     }
 
     static String holdoutReport(HoldoutOutcome h, double seconds) {
         ReleaseSplit s = h.split();
+        ReleaseSplit v = h.validationSplit();
         StringBuilder sb = new StringBuilder();
         sb.append(String.format(Locale.ROOT, "=== Ordered holdout (%.0f s) ===%n", seconds));
-        sb.append(String.format(Locale.ROOT, "Training release %s (%d righe, %d buggy), test release %s (%d righe, "
+        sb.append(String.format(Locale.ROOT, "Scelta: training release %s (%d righe), validation release %s (%d righe, "
+                        + "%d buggy)%n", v.trainReleases(), v.trainRows(), v.evaluationReleases(), v.evaluationRows(),
+                v.evaluationBuggy()));
+        sb.append(String.format(Locale.ROOT, "Test: training release %s (%d righe, %d buggy), test release %s (%d righe, "
                         + "%d buggy), training = %.1f%%%n", s.trainReleases(), s.trainRows(), s.trainBuggy(),
                 s.evaluationReleases(), s.evaluationRows(), s.evaluationBuggy(), 100 * s.trainFraction()));
-        sb.append(String.format(Locale.ROOT, "  %-38s %7s %7s %7s %7s %7s %8s %8s%n", "Esperimento", "Kappa", "AUC",
-                "Prec", "Recall", "Acc", "NPofB10", "NPofB20"));
-        for (RecipeResult r : h.results()) {
-            Metrics m = r.metrics();
-            sb.append(String.format(Locale.ROOT, "  %-38s %7.3f %7.3f %7.3f %7.3f %7.3f %8.3f %8.3f%n",
-                    r.recipe().label(), m.kappa(), m.auc(), m.precision(), m.recall(), m.accuracy(), m.npofb10(),
-                    m.npofb20()));
+        sb.append(String.format(Locale.ROOT, "Tutte le ricette sul validation (* = scelta):%n"));
+        appendHeader(sb);
+        for (RecipeResult r : h.selection().validationResults()) {
+            appendRow(sb, (h.selection().isChosen(r.recipe()) ? "* " : "  ") + r.recipe().label(), r.metrics());
         }
-        Metrics any = h.results().getFirst().metrics();
-        sb.append(String.format(Locale.ROOT, "  Riferimenti NPofB10/NPofB20: ottimo %.3f/%.3f, prima le piu' piccole "
-                        + "%.3f/%.3f%n", any.optimalNPofB10(), any.optimalNPofB20(), any.smallestFirstNPofB10(),
+        sb.append(String.format(Locale.ROOT, "Ricette scelte sul test:%n"));
+        appendHeader(sb);
+        for (ClassifierType c : ClassifierType.values()) {
+            RecipeResult r = h.chosenResult(c);
+            appendRow(sb, "  " + r.recipe().label(), r.metrics());
+        }
+        sb.append(String.format(Locale.ROOT, "Tutte le ricette sul test, solo per la robustezza della scelta (* = "
+                + "scelta):%n"));
+        appendHeader(sb);
+        for (RecipeResult r : h.testResults()) {
+            appendRow(sb, (h.selection().isChosen(r.recipe()) ? "* " : "  ") + r.recipe().label(), r.metrics());
+        }
+        Metrics any = h.chosenResult(ClassifierType.values()[0]).metrics();
+        sb.append(String.format(Locale.ROOT, "  Riferimenti NPofB10/NPofB20 sul test: ottimo %.3f/%.3f, prima le piu' "
+                        + "piccole %.3f/%.3f%n", any.optimalNPofB10(), any.optimalNPofB20(), any.smallestFirstNPofB10(),
                 any.smallestFirstNPofB20()));
         return sb.toString();
     }
 
+    private static void appendHeader(StringBuilder sb) {
+        sb.append(String.format(Locale.ROOT, "  %-40s %7s %7s %7s %7s %7s %8s %8s%n", "Ricetta", "Kappa", "AUC",
+                "Prec", "Recall", "Acc", "NPofB10", "NPofB20"));
+    }
+
+    private static void appendRow(StringBuilder sb, String label, Metrics m) {
+        sb.append(String.format(Locale.ROOT, "  %-40s %7.3f %7.3f %7.3f %7.3f %7.3f %8.3f %8.3f%n", label, m.kappa(),
+                m.auc(), m.precision(), m.recall(), m.accuracy(), m.npofb10(), m.npofb20()));
+    }
+
     static String cvReport(List<FoldOutcome> folds, List<Recipe> recipes, double seconds) {
         StringBuilder sb = new StringBuilder();
-        sb.append(String.format(Locale.ROOT, "=== 10x10 cross-validation (%d fold, %.0f s): media sui fold ===%n",
-                folds.size(), seconds));
-        sb.append(String.format(Locale.ROOT, "  %-38s %16s  %16s  %16s%n", "Esperimento", "Kappa", "AUC",
-                "NPofB20"));
+        sb.append(String.format(Locale.ROOT, "=== 10x10 cross-validation (%d fold, %.0f s) ===%n", folds.size(),
+                seconds));
+        sb.append(String.format(Locale.ROOT, "Tutte le ricette sulle validation interne (media +/- dev. std sui fold; "
+                + "tra parentesi i fold in cui e' scelta):%n"));
+        sb.append(String.format(Locale.ROOT, "  %-44s %16s  %16s  %16s%n", "Ricetta", "Kappa", "AUC", "NPofB20"));
         for (Recipe recipe : recipes) {
-            List<RecipeResult> rs = folds.stream().map(f -> f.result(recipe)).toList();
-            sb.append(String.format(Locale.ROOT, "  %-38s %6.3f +/- %.3f  %6.3f +/- %.3f  %6.3f +/- %.3f%n",
+            List<RecipeResult> rs = folds.stream().map(f -> f.validationResult(recipe)).toList();
+            long chosen = folds.stream().filter(f -> f.selection().isChosen(recipe)).count();
+            sb.append(String.format(Locale.ROOT, "  %-44s %6.3f +/- %.3f  %6.3f +/- %.3f  %6.3f +/- %.3f%n",
+                    recipe.label() + (chosen > 0 ? " (" + chosen + ")" : ""), mean(rs, "Kappa"), std(rs, "Kappa"),
+                    mean(rs, "AUC"), std(rs, "AUC"), mean(rs, "NPofB20"), std(rs, "NPofB20")));
+        }
+        sb.append(String.format(Locale.ROOT, "Tutte le ricette sui fold di test, solo per la robustezza della scelta "
+                + "(media +/- dev. std sui fold):%n"));
+        for (Recipe recipe : recipes) {
+            List<RecipeResult> rs = folds.stream().map(f -> f.testResult(recipe)).toList();
+            sb.append(String.format(Locale.ROOT, "  %-44s %6.3f +/- %.3f  %6.3f +/- %.3f  %6.3f +/- %.3f%n",
                     recipe.label(), mean(rs, "Kappa"), std(rs, "Kappa"), mean(rs, "AUC"), std(rs, "AUC"),
                     mean(rs, "NPofB20"), std(rs, "NPofB20")));
         }
-        List<RecipeResult> first = folds.stream().map(f -> f.results().getFirst()).toList();
-        sb.append(String.format(Locale.ROOT, "  Riferimenti NPofB10/NPofB20 (media): ottimo %.3f/%.3f, prima le piu' "
-                        + "piccole %.3f/%.3f%n",
+        sb.append(String.format(Locale.ROOT, "Ricette scelte sul fold di test (media +/- dev. std sui fold):%n"));
+        for (ClassifierType c : ClassifierType.values()) {
+            List<RecipeResult> rs = folds.stream().map(f -> f.chosenResult(c)).toList();
+            sb.append(String.format(Locale.ROOT, "  %-44s %6.3f +/- %.3f  %6.3f +/- %.3f  %6.3f +/- %.3f%n",
+                    c.label(), mean(rs, "Kappa"), std(rs, "Kappa"), mean(rs, "AUC"), std(rs, "AUC"),
+                    mean(rs, "NPofB20"), std(rs, "NPofB20")));
+        }
+        List<RecipeResult> first = folds.stream().map(f -> f.chosenResult(ClassifierType.values()[0])).toList();
+        sb.append(String.format(Locale.ROOT, "  Riferimenti NPofB10/NPofB20 sul test (media): ottimo %.3f/%.3f, prima "
+                        + "le piu' piccole %.3f/%.3f%n",
                 first.stream().mapToDouble(r -> r.metrics().optimalNPofB10()).average().orElse(Double.NaN),
                 first.stream().mapToDouble(r -> r.metrics().optimalNPofB20()).average().orElse(Double.NaN),
                 first.stream().mapToDouble(r -> r.metrics().smallestFirstNPofB10()).average().orElse(Double.NaN),

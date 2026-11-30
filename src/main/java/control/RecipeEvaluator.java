@@ -13,6 +13,9 @@ import weka.classifiers.trees.RandomForest;
 import weka.core.Instances;
 import weka.core.Utils;
 
+import java.util.ArrayList;
+import java.util.List;
+
 /**
  * Addestra un esperimento sul training di un {@link EvaluationSplit} e lo valuta sul test.
  * I classificatori usano i parametri di default di Weka; per IBk k viene dall'esperimento.
@@ -33,7 +36,7 @@ public final class RecipeEvaluator {
 
     /**
      * @param keepPredictions se vero il risultato contiene le predizioni per riga (servono al file delle
-     *                        dell'holdout); altrimenti solo le metriche
+     *                        predizioni dell'holdout); altrimenti solo le metriche
      */
     public RecipeResult evaluate(Recipe recipe, boolean keepPredictions) throws ClassificationException {
         EvaluationSplit.Prepared data = split.prepared(recipe.configuration().featureSelection(),
@@ -63,6 +66,16 @@ public final class RecipeEvaluator {
         } catch (Exception e) {
             throw new ClassificationException("Ricetta " + recipe.label() + " non riuscita: " + e.getMessage(), e);
         }
+    }
+
+    /** Tutte le ricette, nell'ordine dato. */
+    public List<RecipeResult> evaluateAll(List<Recipe> recipes, boolean keepPredictions)
+            throws ClassificationException {
+        List<RecipeResult> results = new ArrayList<>();
+        for (Recipe recipe : recipes) {
+            results.add(evaluate(recipe, keepPredictions));
+        }
+        return results;
     }
 
     private Classifier create(Recipe recipe) {

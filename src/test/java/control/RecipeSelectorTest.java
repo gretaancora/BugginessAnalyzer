@@ -11,25 +11,26 @@ import entity.Selection;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 class RecipeSelectorTest {
 
     private static RecipeResult result(Recipe r, double kappa, double auc) {
-        return new RecipeResult(r, new Metrics(0, 0, 0, 0, 0, 0, 0, auc, kappa, 0, 0, 0, 0, 0, 0), List.of(), 0, 0, null);
+        return new RecipeResult(r, new Metrics(0, 0, 0, 0, 0, 0, 0, auc, kappa, 0, 0, 0, 0, 0, 0), List.of(), 0, 0,
+                null);
+    }
+
+    private static ModelConfiguration conf(ClassifierType c, FeatureSelectionType fs, BalancingType b) {
+        return new ModelConfiguration(c, fs, b);
     }
 
     @Test
-    void kappaFirstThenAucThenSimplestConfiguration() {
-        ModelConfiguration base = new ModelConfiguration(ClassifierType.NAIVE_BAYES, FeatureSelectionType.NONE,
-                BalancingType.NONE);
-        ModelConfiguration smote = new ModelConfiguration(ClassifierType.NAIVE_BAYES, FeatureSelectionType.CFS,
-                BalancingType.SMOTE);
-        ModelConfiguration under = new ModelConfiguration(ClassifierType.NAIVE_BAYES, FeatureSelectionType.NONE,
+    void kappaFirstThenAucThenSimplestConfigurationThenSmallestK() {
+        ModelConfiguration base = conf(ClassifierType.NAIVE_BAYES, FeatureSelectionType.NONE, BalancingType.NONE);
+        ModelConfiguration smote = conf(ClassifierType.NAIVE_BAYES, FeatureSelectionType.CFS, BalancingType.SMOTE);
+        ModelConfiguration under = conf(ClassifierType.NAIVE_BAYES, FeatureSelectionType.NONE,
                 BalancingType.UNDERSAMPLING);
         RecipeResult a = result(Recipe.of(base), 0.30, 0.70);
         RecipeResult b = result(Recipe.of(smote), 0.30, 0.75);   // stessa Kappa, AUC piu' alta: vince su a
@@ -39,30 +40,31 @@ class RecipeSelectorTest {
         assertEquals(d, List.of(a, b, c, d).stream().min(RecipeSelector.BEST_FIRST).orElseThrow());
         RecipeResult nan = result(Recipe.of(base), Double.NaN, 0.99);
         assertEquals(a, List.of(nan, a).stream().min(RecipeSelector.BEST_FIRST).orElseThrow());
+        ModelConfiguration ibk = conf(ClassifierType.IBK, FeatureSelectionType.NONE, BalancingType.NONE);
+        RecipeResult k5 = result(new Recipe(ibk, 5), 0.4, 0.8);
+        RecipeResult k3 = result(new Recipe(ibk, 3), 0.4, 0.8);   // tutto pari: vince il k piu' piccolo
+        assertEquals(k3, List.of(k5, k3).stream().min(RecipeSelector.BEST_FIRST).orElseThrow());
     }
 
     @Test
-    void championIsTheBestAmongTheBestVersions() {
+    void choosesOneRecipePerClassifierAmongAllItsTechniquesAndValuesOfK() {
         List<RecipeResult> all = new ArrayList<>();
-        Map<ModelConfiguration, RecipeResult> best = new HashMap<>();
-        Map<ModelConfiguration, Integer> chosenK = new HashMap<>();
         double kappa = 0.10;
-        for (ModelConfiguration conf : ModelConfiguration.all()) {
-            Recipe r = conf.classifier().hasK() ? new Recipe(conf, 3) : Recipe.of(conf);
-            RecipeResult res = result(r, kappa, 0.5);
-            kappa += 0.01;   // l'ultima configurazione (IBk/CFS/SMOTE) e' la migliore
-            all.add(res);
-            best.put(conf, res);
-            if (conf.classifier().hasK()) {
-                chosenK.put(conf, 3);
-            }
+        for (Recipe r : Recipe.all(List.of(1, 3))) {
+            // la Kappa cresce con l'ordine, tranne IBk/CFS/UNDERSAMPLING/k=1 che e' il migliore di IBk
+            boolean best = r.equals(new Recipe(conf(ClassifierType.IBK, FeatureSelectionType.CFS,
+                    BalancingType.UNDERSAMPLING), 1));
+            all.add(result(r, best ? 0.99 : kappa, 0.5));
+            kappa += 0.01;
         }
-        Selection s = RecipeSelector.choose(all, best, chosenK);
-        ModelConfiguration ibkBest = new ModelConfiguration(ClassifierType.IBK, FeatureSelectionType.CFS,
-                BalancingType.SMOTE);
-        assertEquals(new Recipe(ibkBest, 3), s.champion());
-        assertEquals(new ModelConfiguration(ClassifierType.RANDOM_FOREST, FeatureSelectionType.CFS,
-                BalancingType.SMOTE), s.bestByClassifier().get(ClassifierType.RANDOM_FOREST).configuration());
-        assertEquals(new Recipe(ibkBest, 3), s.recipeFor(ibkBest));
+        Selection s = RecipeSelector.select(all);
+        assertEquals(Recipe.of(conf(ClassifierType.RANDOM_FOREST, FeatureSelectionType.CFS, BalancingType.SMOTE)),
+                s.chosen(ClassifierType.RANDOM_FOREST));
+        assertEquals(Recipe.of(conf(ClassifierType.NAIVE_BAYES, FeatureSelectionType.CFS, BalancingType.SMOTE)),
+                s.chosen(ClassifierType.NAIVE_BAYES));
+        assertEquals(new Recipe(conf(ClassifierType.IBK, FeatureSelectionType.CFS, BalancingType.UNDERSAMPLING), 1),
+                s.chosen(ClassifierType.IBK));
+        assertEquals(3, s.chosen().size());
+        assertEquals(all.size(), s.validationResults().size());
     }
 }
