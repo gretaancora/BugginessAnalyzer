@@ -8,6 +8,7 @@ import control.LabelingController;
 import control.OoMetricsController;
 import control.ReleaseExtractionController;
 import control.SonarMetricsController;
+import control.WhatIfController;
 import exception.AnalysisException;
 import exception.ClassificationException;
 import exception.ConfigException;
@@ -26,7 +27,7 @@ import java.util.logging.Logger;
  * Esegue i passi della pipeline. Argomenti (tutti facoltativi, in qualsiasi ordine):
  * <ul>
  *   <li>un file {@code .properties}: configurazione (default {@code config.properties});</li>
- *   <li>i passi da eseguire tra {@code releases git ck sonar features labeling ml} (default: tutti, in
+ *   <li>i passi da eseguire tra {@code releases git ck sonar features labeling ml whatif} (default: tutti, in
  *   quest'ordine).</li>
  * </ul>
  * Esempio: {@code mvn exec:java -Dexec.args="ck sonar features"}.
@@ -38,7 +39,7 @@ public final class Main {
     }
 
     private static final List<String> ALL_STEPS = List.of("releases", "git", "ck", "sonar", "features", "labeling",
-            "ml");
+            "ml", "whatif");
     private static final Logger LOG = Logger.getLogger(Main.class.getName());
 
     private Main() {
@@ -85,6 +86,7 @@ public final class Main {
             case "features" -> new FeatureDatasetController(config).run();
             case "labeling" -> new LabelingController(config).run();
             case "ml" -> new ClassificationController(config).run();
+            case "whatif" -> new WhatIfController(config).run();
             default -> throw new IllegalStateException("Passo non previsto: " + step);
         }
     }
