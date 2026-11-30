@@ -1,12 +1,12 @@
 package entity;
 
 /**
- * Metriche di una ricetta su un insieme di valutazione; la classe positiva e' "yes" (buggy).
+ * Metriche di un esperimento su un test set; la classe positiva e' "yes" (buggy).
  * <ul>
  *   <li>Precision vale NaN se nessuna classe e' predetta buggy (0/0), come in Weka.</li>
  *   <li>NPofB10 e NPofB20 sono metriche effort-aware: la quota di classi buggy trovate ispezionando, in ordine di
  *   probabilita' predetta / Size, solo il 10% o il 20% delle righe dell'insieme.</li>
- *   <li>Due riferimenti che non dipendono dal modello e non sono tra le metriche confrontate con i test statistici:
+ *   <li>Due riferimenti che non dipendono dal modello:
  *   {@code optimalNPofB10/20}, il massimo raggiungibile su quell'insieme (prima le classi buggy, dalla piu'
  *   piccola), e {@code smallestFirstNPofB10/20}, l'ispezione delle classi dalla piu' piccola senza alcun modello.
  *   Siccome NPofBX conta classi e non righe, un modello e' utile solo se supera il secondo.</li>

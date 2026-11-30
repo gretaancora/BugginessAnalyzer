@@ -1,8 +1,6 @@
 package dao;
 
 import entity.ClassDataset;
-import entity.ClassifierType;
-import entity.Comparison;
 import entity.FoldOutcome;
 import entity.HoldoutOutcome;
 import entity.Metrics;
@@ -10,64 +8,61 @@ import entity.ModelConfiguration;
 import entity.Predictions;
 import entity.Recipe;
 import entity.RecipeResult;
-import entity.Selection;
 import exception.PersistenceException;
 
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.TreeMap;
-import java.util.function.Function;
+import java.util.function.ToDoubleFunction;
 
-/** Scrive i risultati degli esperimenti di classificazione in CSV (stesso formato dei file del passo 3). */
+/**
+ * Scrive i risultati degli esperimenti di classificazione in CSV, una riga per esperimento e validazione.
+ */
 public final class ExperimentResultsDAO {
 
-    public static final String HOLDOUT_VALIDATION_FILE = "ml_holdout_validation.csv";
-    public static final String HOLDOUT_TEST_FILE = "ml_holdout_test.csv";
+    public static final String HOLDOUT_RESULTS_FILE = "ml_holdout_results.csv";
     public static final String HOLDOUT_PREDICTIONS_FILE = "ml_holdout_predictions.csv";
-    public static final String HOLDOUT_TESTS_FILE = "ml_holdout_tests.csv";
-    public static final String CV_VALIDATION_FILE = "ml_cv_validation.csv";
-    public static final String CV_FOLDS_FILE = "ml_cv_folds.csv";
-    public static final String CV_SUMMARY_FILE = "ml_cv_summary.csv";
-    public static final String CV_SELECTION_FILE = "ml_cv_selection.csv";
-    public static final String CV_TESTS_FILE = "ml_cv_tests.csv";
+    public static final String CV_RESULTS_FILE = "ml_cv_results.csv";
 
     private static final List<String> RECIPE_COLUMNS = List.of("Classifier", "FeatureSelection", "Balancing", "K");
-    private static final List<String> RESULT_COLUMNS = List.of("BalancedTrainRows", "BalancedTrainBuggy",
-            "NumFeatures", "Features", "TP", "FP", "TN", "FN", "Accuracy", "Precision", "Recall", "AUC", "Kappa",
-            "NPofB10", "NPofB20", "OptimalNPofB10", "OptimalNPofB20", "SmallestFirstNPofB10",
-            "SmallestFirstNPofB20");
+    private static final List<String> REFERENCE_NAMES = List.of("OptimalNPofB10", "OptimalNPofB20",
+            "SmallestFirstNPofB10", "SmallestFirstNPofB20");
 
     private ExperimentResultsDAO() {
     }
 
     // ---------------------------------------------------------------- holdout
 
+    /** Una riga per esperimento con le metriche sul test, piu' le predizioni per classe. */
     public static void writeHoldout(HoldoutOutcome h, ClassDataset dataset, Path dir) throws PersistenceException {
-        String trainSel = h.validationSplit().trainReleases();
-        String valid = h.validationSplit().evaluationReleases();
-        CsvTable validation = new CsvTable(concat(List.of("TrainReleases", "ValidationReleases"), RECIPE_COLUMNS,
-                List.of("ChosenK", "BestForClassifier", "Champion"), RESULT_COLUMNS));
-        for (RecipeResult r : h.selection().validationResults()) {
-            validation.add(concat(List.of(trainSel, valid), recipe(r.recipe()),
-                    selectionFlags(r.recipe(), h.selection()), result(r)));
-        }
-        validation.write(dir.resolve(HOLDOUT_VALIDATION_FILE));
-
-        String train = h.testSplit().trainReleases();
-        String test = h.testSplit().evaluationReleases();
-        CsvTable testTable = new CsvTable(concat(List.of("TrainReleases", "TestReleases"), RECIPE_COLUMNS,
-                List.of("BestForClassifier", "Champion"), RESULT_COLUMNS));
-        CsvTable predictions = new CsvTable(concat(RECIPE_COLUMNS,
-                List.of("Class", ClassDataset.RELEASE_ID, ClassDataset.SIZE, "Actual", "Predicted",
-                        "ProbabilityYes", "RiskDensity")));
-        for (RecipeResult r : h.testResults()) {
-            ModelConfiguration conf = r.recipe().configuration();
-            testTable.add(concat(List.of(train, test), recipe(r.recipe()),
-                    List.of(yesNo(h.selection().isBest(conf)), yesNo(h.selection().isChampion(conf))), result(r)));
+        List<String> header = new ArrayList<>(List.of("TrainReleases", "TestReleases"));
+        header.addAll(RECIPE_COLUMNS);
+        header.addAll(List.of("BalancedTrainRows", "BalancedTrainBuggy", "NumFeatures", "Features", "TP", "FP", "TN",
+                "FN"));
+        header.addAll(Arrays.asList(Metrics.NAMES));
+        header.addAll(REFERENCE_NAMES);
+        CsvTable results = new CsvTable(header);
+        CsvTable predictions = new CsvTable(concat(RECIPE_COLUMNS, List.of("Class", ClassDataset.RELEASE_ID,
+                ClassDataset.SIZE, "Actual", "Predicted", "ProbabilityYes", "RiskDensity")));
+        String train = h.split().trainReleases();
+        String test = h.split().evaluationReleases();
+        for (RecipeResult r : h.results()) {
+            Metrics m = r.metrics();
+            List<String> row = new ArrayList<>(List.of(train, test));
+            row.addAll(recipe(r.recipe()));
+            row.addAll(List.of(Integer.toString(r.trainRows()), Integer.toString(r.trainBuggy()),
+                    Integer.toString(r.features().size()), String.join(";", r.features()), num(m.tp()), num(m.fp()),
+                    num(m.tn()), num(m.fn())));
+            for (double v : m.values()) {
+                row.add(num(v));
+            }
+            row.addAll(List.of(num(m.optimalNPofB10()), num(m.optimalNPofB20()), num(m.smallestFirstNPofB10()),
+                    num(m.smallestFirstNPofB20())));
+            results.add(row);
             Predictions p = r.predictions();
             for (int i = 0; i < p.size(); i++) {
                 predictions.add(concat(recipe(r.recipe()), List.of(dataset.className(p.rowId(i)),
@@ -76,104 +71,55 @@ public final class ExperimentResultsDAO {
                         Double.toString(p.riskDensity(i)))));
             }
         }
-        testTable.write(dir.resolve(HOLDOUT_TEST_FILE));
+        results.write(dir.resolve(HOLDOUT_RESULTS_FILE));
         predictions.write(dir.resolve(HOLDOUT_PREDICTIONS_FILE));
     }
 
     // ---------------------------------------------------------------- cross-validation
 
-    public static void writeCrossValidation(List<FoldOutcome> folds, Path dir) throws PersistenceException {
-        CsvTable validation = new CsvTable(concat(List.of("Repetition", "Fold"), RECIPE_COLUMNS,
-                List.of("ChosenK", "BestForClassifier", "Champion"), RESULT_COLUMNS));
-        CsvTable test = new CsvTable(concat(List.of("Repetition", "Fold", "TrainRows", "TestRows"), RECIPE_COLUMNS,
-                List.of("BestForClassifier", "Champion"), RESULT_COLUMNS));
-        for (FoldOutcome f : folds) {
-            List<String> id = List.of(Integer.toString(f.repetition() + 1), Integer.toString(f.fold() + 1));
-            for (RecipeResult r : f.selection().validationResults()) {
-                validation.add(concat(id, recipe(r.recipe()), selectionFlags(r.recipe(), f.selection()), result(r)));
-            }
-            for (RecipeResult r : f.testResults()) {
-                ModelConfiguration conf = r.recipe().configuration();
-                test.add(concat(id, List.of(Integer.toString(f.trainRows()), Integer.toString(f.testRows())),
-                        recipe(r.recipe()), List.of(yesNo(f.selection().isBest(conf)),
-                                yesNo(f.selection().isChampion(conf))), result(r)));
-            }
-        }
-        validation.write(dir.resolve(CV_VALIDATION_FILE));
-        test.write(dir.resolve(CV_FOLDS_FILE));
-        summary(folds).write(dir.resolve(CV_SUMMARY_FILE));
-        selectionFrequency(folds).write(dir.resolve(CV_SELECTION_FILE));
+    /**
+     * Una riga per esperimento: media (e deviazione standard) di ogni metrica sui fold di test, numero medio di
+     * feature tenute e, per CFS, quante volte e' stata tenuta ogni feature.
+     */
+    public static void writeCrossValidation(List<FoldOutcome> folds, List<Recipe> recipes, Path dir)
+            throws PersistenceException {
+        crossValidationTable(folds, recipes).write(dir.resolve(CV_RESULTS_FILE));
     }
 
-    /** Media, deviazione standard e mediana sui fold di test di ogni configurazione, delle versioni migliori e del campione. */
-    static CsvTable summary(List<FoldOutcome> folds) {
-        List<String> header = new ArrayList<>(List.of("Model", "Classifier", "FeatureSelection", "Balancing", "N"));
-        for (String m : Metrics.NAMES) {
-            header.addAll(List.of(m + "_Mean", m + "_Std", m + "_Median"));
+    static CsvTable crossValidationTable(List<FoldOutcome> folds, List<Recipe> recipes) {
+        List<String> header = new ArrayList<>(RECIPE_COLUMNS);
+        header.addAll(List.of("Folds", "NumFeatures_Mean", "FeatureFrequency"));
+        for (String name : Metrics.NAMES) {
+            header.addAll(List.of(name + "_Mean", name + "_Std"));
         }
+        header.addAll(REFERENCE_NAMES);
         CsvTable t = new CsvTable(header);
-        for (ModelConfiguration conf : ModelConfiguration.all()) {
-            t.add(summaryRow(conf.label(), conf.classifier().label(), conf.featureSelection().name(),
-                    conf.balancing().name(), folds, f -> f.testResult(conf)));
-        }
-        for (ClassifierType c : ClassifierType.values()) {
-            t.add(summaryRow("Best(" + c.label() + ")", c.label(), "SELECTED", "SELECTED", folds,
-                    f -> f.bestResult(c)));
-        }
-        t.add(summaryRow("Champion", "SELECTED", "SELECTED", "SELECTED", folds,
-                f -> f.testResult(f.selection().champion().configuration())));
-        return t;
-    }
-
-    private static List<String> summaryRow(String model, String classifier, String fs, String balancing,
-                                           List<FoldOutcome> folds, Function<FoldOutcome, RecipeResult> pick) {
-        List<String> row = new ArrayList<>(List.of(model, classifier, fs, balancing, Integer.toString(folds.size())));
-        for (String m : Metrics.NAMES) {
-            double[] v = folds.stream().mapToDouble(f -> pick.apply(f).metrics().value(m))
-                    .filter(x -> !Double.isNaN(x)).sorted().toArray();
-            row.addAll(List.of(num(mean(v)), num(std(v)), num(median(v))));
-        }
-        return row;
-    }
-
-    /** Quante volte (su tutti i fold) e' stato scelto ogni k, ogni configurazione migliore e ogni campione. */
-    static CsvTable selectionFrequency(List<FoldOutcome> folds) {
-        Map<String, Integer> counts = new TreeMap<>();
-        for (FoldOutcome f : folds) {
-            Selection s = f.selection();
-            s.chosenK().forEach((conf, k) -> counts.merge(key("K", conf, k), 1, Integer::sum));
-            s.bestByClassifier().values().forEach(r -> counts.merge(key("BEST", r.configuration(), r.k()), 1,
-                    Integer::sum));
-            counts.merge(key("CHAMPION", s.champion().configuration(), s.champion().k()), 1, Integer::sum);
-        }
-        CsvTable t = new CsvTable(List.of("Kind", "Classifier", "FeatureSelection", "Balancing", "K", "Count",
-                "Percentage"));
-        counts.forEach((k, c) -> {
-            List<String> row = new ArrayList<>(Arrays.asList(k.split("\\|")));
-            row.add(Integer.toString(c));
-            row.add(num(100.0 * c / folds.size()));
+        for (Recipe recipe : recipes) {
+            List<RecipeResult> results = folds.stream().map(f -> f.result(recipe)).toList();
+            List<String> row = new ArrayList<>(recipe(recipe));
+            row.add(Integer.toString(results.size()));
+            row.add(num(mean(results, r -> r.features().size())));
+            row.add(featureFrequency(results));
+            for (String name : Metrics.NAMES) {
+                row.add(num(mean(results, r -> r.metrics().value(name))));
+                row.add(num(std(results, r -> r.metrics().value(name))));
+            }
+            row.add(num(mean(results, r -> r.metrics().optimalNPofB10())));
+            row.add(num(mean(results, r -> r.metrics().optimalNPofB20())));
+            row.add(num(mean(results, r -> r.metrics().smallestFirstNPofB10())));
+            row.add(num(mean(results, r -> r.metrics().smallestFirstNPofB20())));
             t.add(row);
-        });
+        }
         return t;
     }
 
-    private static String key(String kind, ModelConfiguration conf, int k) {
-        return String.join("|", kind, conf.classifier().label(), conf.featureSelection().name(),
-                conf.balancing().name(), conf.classifier().hasK() ? Integer.toString(k) : "-");
-    }
-
-    // ---------------------------------------------------------------- test statistici
-
-    public static void writeComparisons(List<Comparison> comparisons, Path file) throws PersistenceException {
-        CsvTable t = new CsvTable(List.of("Validation", "Family", "Group", "Metric", "ModelA", "ModelB", "N",
-                "MeanA", "MeanB", "Difference", "Statistic", "PValue", "PHolm", "CILow", "CIHigh", "Significant"));
-        for (Comparison c : comparisons) {
-            t.add(List.of(c.validation(), c.family(), c.group(), c.metric(), c.modelA(), c.modelB(),
-                    Integer.toString(c.n()), num(c.meanA()), num(c.meanB()), num(c.difference()), num(c.statistic()),
-                    num(c.pValue()), num(c.pHolm()), num(c.ciLow()), num(c.ciHigh()),
-                    Double.isNaN(c.pHolm()) ? CsvTable.MISSING : yesNo(c.pHolm() < 0.05)));
-        }
-        t.write(file);
+    /** "Feature:volte" in ordine di frequenza, es. "Size:100;CBO:98" (con tutte le feature, il loro numero). */
+    private static String featureFrequency(List<RecipeResult> results) {
+        Map<String, Integer> counts = new LinkedHashMap<>();
+        results.forEach(r -> r.features().forEach(f -> counts.merge(f, 1, Integer::sum)));
+        return String.join(";", counts.entrySet().stream()
+                .sorted((a, b) -> b.getValue() - a.getValue())
+                .map(e -> e.getKey() + ":" + e.getValue()).toList());
     }
 
     // ---------------------------------------------------------------- utilita'
@@ -184,29 +130,9 @@ public final class ExperimentResultsDAO {
                 c.classifier().hasK() ? Integer.toString(r.k()) : "-");
     }
 
-    /** ChosenK (solo IBk), BestForClassifier e Champion di una ricetta provata sul validation set. */
-    private static List<String> selectionFlags(Recipe r, Selection s) {
-        ModelConfiguration c = r.configuration();
-        String chosenK = c.classifier().hasK() ? yesNo(s.chosenK().get(c) == r.k()) : "-";
-        return List.of(chosenK, yesNo(s.bestByClassifier().get(c.classifier()).equals(r)),
-                yesNo(s.champion().equals(r)));
-    }
-
-    private static List<String> result(RecipeResult r) {
-        Metrics m = r.metrics();
-        return List.of(Integer.toString(r.trainRows()), Integer.toString(r.trainBuggy()),
-                Integer.toString(r.features().size()), String.join(";", r.features()), num(m.tp()), num(m.fp()),
-                num(m.tn()), num(m.fn()), num(m.accuracy()), num(m.precision()), num(m.recall()), num(m.auc()),
-                num(m.kappa()), num(m.npofb10()), num(m.npofb20()), num(m.optimalNPofB10()),
-                num(m.optimalNPofB20()), num(m.smallestFirstNPofB10()), num(m.smallestFirstNPofB20()));
-    }
-
-    @SafeVarargs
-    private static List<String> concat(List<String>... parts) {
-        List<String> all = new ArrayList<>();
-        for (List<String> p : parts) {
-            all.addAll(p);
-        }
+    private static List<String> concat(List<String> a, List<String> b) {
+        List<String> all = new ArrayList<>(a);
+        all.addAll(b);
         return all;
     }
 
@@ -228,24 +154,17 @@ public final class ExperimentResultsDAO {
         return String.format(Locale.ROOT, "%.6f", v);
     }
 
-    static double mean(double[] v) {
-        return v.length == 0 ? Double.NaN : Arrays.stream(v).average().orElseThrow();
+    /** Media sui valori definiti (una Precision senza predizioni buggy e' NaN e non conta). */
+    static double mean(List<RecipeResult> results, ToDoubleFunction<RecipeResult> value) {
+        return results.stream().mapToDouble(value).filter(x -> !Double.isNaN(x)).average().orElse(Double.NaN);
     }
 
-    static double std(double[] v) {
-        if (v.length < 2) {
+    static double std(List<RecipeResult> results, ToDoubleFunction<RecipeResult> value) {
+        double[] x = results.stream().mapToDouble(value).filter(d -> !Double.isNaN(d)).toArray();
+        if (x.length < 2) {
             return Double.NaN;
         }
-        double m = mean(v);
-        return Math.sqrt(Arrays.stream(v).map(x -> (x - m) * (x - m)).sum() / (v.length - 1));
-    }
-
-    /** Mediana di un array gia' ordinato. */
-    static double median(double[] sorted) {
-        if (sorted.length == 0) {
-            return Double.NaN;
-        }
-        int n = sorted.length;
-        return n % 2 == 1 ? sorted[n / 2] : (sorted[n / 2 - 1] + sorted[n / 2]) / 2;
+        double m = Arrays.stream(x).average().orElseThrow();
+        return Math.sqrt(Arrays.stream(x).map(d -> (d - m) * (d - m)).sum() / (x.length - 1));
     }
 }

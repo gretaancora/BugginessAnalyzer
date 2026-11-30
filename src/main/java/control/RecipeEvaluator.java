@@ -14,8 +14,8 @@ import weka.core.Instances;
 import weka.core.Utils;
 
 /**
- * Addestra una ricetta sul training di un {@link EvaluationSplit} e la valuta sull'insieme di valutazione.
- * I classificatori usano i parametri di default di Weka; per IBk solo k viene dalla ricetta.
+ * Addestra un esperimento sul training di un {@link EvaluationSplit} e lo valuta sul test.
+ * I classificatori usano i parametri di default di Weka; per IBk k viene dall'esperimento.
  */
 public final class RecipeEvaluator {
 
@@ -32,7 +32,7 @@ public final class RecipeEvaluator {
     }
 
     /**
-     * @param keepPredictions se vero il risultato contiene le predizioni per riga (servono al bootstrap
+     * @param keepPredictions se vero il risultato contiene le predizioni per riga (servono al file delle
      *                        dell'holdout); altrimenti solo le metriche
      */
     public RecipeResult evaluate(Recipe recipe, boolean keepPredictions) throws ClassificationException {

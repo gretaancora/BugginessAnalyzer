@@ -1,13 +1,12 @@
 package entity;
 
-import java.util.Arrays;
 import java.util.Comparator;
 import java.util.stream.IntStream;
 
 /**
  * Predizioni di un modello su un insieme di valutazione: per ogni riga l'identificativo nel dataset,
  * l'etichetta vera, quella predetta, la probabilita' predetta di "yes" e la dimensione della classe (Size,
- * righe di codice non commentate, valore originale). Servono per le metriche e per il bootstrap appaiato
+ * righe di codice non commentate, valore originale). Servono per le metriche e per il file delle predizioni
  * dell'holdout.
  */
 public final class Predictions {
@@ -72,7 +71,7 @@ public final class Predictions {
         return probabilityYes[i] / Math.max(size[i], 1);
     }
 
-    /** Indici ordinati per probabilita' crescente (calcolati una volta: il bootstrap li riusa). */
+    /** Indici ordinati per probabilita' crescente (calcolati una volta). */
     public synchronized int[] ascendingOrder() {
         if (ascendingOrder == null) {
             ascendingOrder = IntStream.range(0, size()).boxed()
@@ -117,10 +116,5 @@ public final class Predictions {
                     .mapToInt(Integer::intValue).toArray();
         }
         return smallestFirstOrder;
-    }
-
-    /** Vero se le due predizioni riguardano le stesse righe nello stesso ordine (condizione dei test appaiati). */
-    public boolean sameRows(Predictions other) {
-        return Arrays.equals(rowIds, other.rowIds);
     }
 }

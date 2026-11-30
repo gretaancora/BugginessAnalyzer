@@ -1,21 +1,14 @@
 package entity;
 
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.List;
 
 /**
- * Configurazione sperimentale: classificatore, feature selection e balancing. E' la "ricetta" senza
- * l'iperparametro k, che per IBk viene scelto sul validation set e puo' cambiare da un fold all'altro.
+ * Configurazione sperimentale: classificatore, feature selection e balancing (per IBk senza il valore di k,
+ * che e' un fattore a parte: vedi {@link Recipe}).
  */
 public record ModelConfiguration(ClassifierType classifier, FeatureSelectionType featureSelection,
                                  BalancingType balancing) {
-
-    /** Ordine dalla configurazione piu' semplice alla piu' complessa (usato per spareggiare). */
-    public static final Comparator<ModelConfiguration> SIMPLEST_FIRST = Comparator
-            .comparing(ModelConfiguration::featureSelection)
-            .thenComparing(ModelConfiguration::balancing)
-            .thenComparing(ModelConfiguration::classifier);
 
     /** Le configurazioni di un classificatore, nell'ordine dalla piu' semplice (la baseline) alla piu' complessa. */
     public static List<ModelConfiguration> of(ClassifierType classifier) {

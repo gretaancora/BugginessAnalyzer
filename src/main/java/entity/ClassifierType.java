@@ -1,6 +1,6 @@
 package entity;
 
-/** Classificatori confrontati nella Milestone 2. L'ordine e' quello usato per spareggiare le scelte. */
+/** Classificatori confrontati nella Milestone 2. L'ordine e' quello dei file di output. */
 public enum ClassifierType {
     RANDOM_FOREST("RandomForest"),
     NAIVE_BAYES("NaiveBayes"),

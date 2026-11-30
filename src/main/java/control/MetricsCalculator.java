@@ -7,8 +7,7 @@ import entity.Predictions;
  * Metriche di una predizione con classe positiva "yes", calcolate con le stesse definizioni di Weka
  * (Evaluation): Kappa di Cohen sulla matrice di confusione, AUC come area sotto la curva ROC con i pareggi
  * di probabilita' contati a meta' (statistica di Mann-Whitney). In piu' le metriche effort-aware NPofB10 e
- * NPofB20 (vedi {@link #npofb}). I pesi servono al bootstrap: il peso di una riga e' il numero di volte in cui
- * compare nel ricampionamento.
+ * NPofB20 (vedi {@link #npofb}). Con i pesi, una riga di peso w conta come w righe uguali.
  */
 public final class MetricsCalculator {
 
@@ -60,7 +59,7 @@ public final class MetricsCalculator {
      * finche' le righe ispezionate restano entro l'X% delle righe totali dell'insieme; la classe che farebbe
      * superare la soglia non viene ispezionata e l'ispezione si ferma. Il valore e' la quota di classi buggy
      * trovate sul totale delle classi buggy (un'etichetta per classe: non si contano i singoli difetti).
-     * Con i pesi del bootstrap una riga presa w volte conta come w classi consecutive. NaN se non ci sono classi
+     * Con i pesi una riga di peso w conta come w classi consecutive. NaN se non ci sono classi
      * buggy.
      *
      * @param percent X, percentuale di righe ispezionate

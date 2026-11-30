@@ -23,7 +23,7 @@ import java.util.Map;
  * training. Feature selection e balancing si calcolano sul solo training; l'insieme di valutazione viene
  * soltanto ridotto alle feature scelte e non viene mai bilanciato. I risultati sono memorizzati: il sottoinsieme
  * di CFS non dipende ne' dal balancing ne' dal classificatore, e il training bilanciato non dipende dal
- * classificatore, quindi le ricette dei tre classificatori li condividono (e li vedono identici).
+ * classificatore, quindi gli esperimenti dei tre classificatori li condividono (e li vedono identici).
  */
 public final class EvaluationSplit {
 

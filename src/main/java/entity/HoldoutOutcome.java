@@ -2,19 +2,15 @@ package entity;
 
 import java.util.List;
 
-/**
- * Risultato dell'ordered holdout: i due tagli per release (selezione e test), le scelte fatte sul validation
- * set e i risultati sul test di tutte le configurazioni, con le predizioni per riga.
- */
-public record HoldoutOutcome(ReleaseSplit testSplit, ReleaseSplit validationSplit, Selection selection,
-                             List<RecipeResult> testResults) {
+/** Risultato dell'ordered holdout: il taglio per release e i risultati sul test di tutti gli esperimenti. */
+public record HoldoutOutcome(ReleaseSplit split, List<RecipeResult> results) {
 
     public HoldoutOutcome {
-        testResults = List.copyOf(testResults);
+        results = List.copyOf(results);
     }
 
-    public RecipeResult testResult(ModelConfiguration configuration) {
-        return testResults.stream().filter(r -> r.recipe().configuration().equals(configuration)).findFirst()
-                .orElseThrow(() -> new IllegalArgumentException("Configurazione senza risultato: " + configuration));
+    public RecipeResult result(Recipe recipe) {
+        return results.stream().filter(r -> r.recipe().equals(recipe)).findFirst()
+                .orElseThrow(() -> new IllegalArgumentException("Esperimento senza risultato: " + recipe.label()));
     }
 }

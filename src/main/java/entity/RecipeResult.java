@@ -3,7 +3,7 @@ package entity;
 import java.util.List;
 
 /**
- * Risultato di una ricetta addestrata su un training set e valutata su un altro insieme: metriche,
+ * Risultato di un esperimento addestrato su un training set e valutata su un altro insieme: metriche,
  * feature tenute dalla feature selection e dimensione del training dopo il balancing.
  */
 public record RecipeResult(Recipe recipe, Metrics metrics, List<String> features, int trainRows,

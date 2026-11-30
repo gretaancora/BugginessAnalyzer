@@ -3,9 +3,8 @@ package control;
 import config.ExperimentSettings;
 import entity.ClassDataset;
 import entity.FoldOutcome;
-import entity.ModelConfiguration;
+import entity.Recipe;
 import entity.RecipeResult;
-import entity.Selection;
 import exception.ClassificationException;
 import weka.core.Instances;
 
@@ -22,16 +21,12 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.logging.Logger;
 
 /**
- * 10x10 cross-validation stratificata e annidata. Per ogni ripetizione r le righe vengono rimescolate con il
- * seme (seed + r) e divise in 10 fold stratificati, come fa Evaluation.crossValidateModel di Weka; ogni fold
- * fa da test una volta. Dentro ogni fold:
- * <ol>
- *   <li>il training esterno viene diviso in modo stratificato in training interno (80%) e validation (20%), con
- *   un seme fisso per fold: lo split e' lo stesso per tutte le ricette; sul validation si sceglie;</li>
- *   <li>tutte le configurazioni, con il k scelto, si addestrano sul training esterno e si valutano sul fold.</li>
- * </ol>
- * Tutte le configurazioni vedono gli stessi fold, quindi i confronti sono appaiati. I fold sono indipendenti e
- * vengono eseguiti in parallelo; il risultato non dipende dall'ordine di esecuzione.
+ * 10x10 cross-validation stratificata. Per ogni ripetizione r le righe vengono rimescolate con il seme
+ * (seed + r) e divise in 10 fold stratificati (ognuno con la stessa quota di classi buggy), come fa
+ * Evaluation.crossValidateModel di Weka; a turno un fold fa da test e gli altri nove da training. Ogni esperimento
+ * si addestra sui nove fold (feature selection e balancing calcolati solo li') e si valuta sul fold di test.
+ * Tutti gli esperimenti vedono gli stessi fold. I fold sono indipendenti e vengono eseguiti in parallelo; il
+ * risultato non dipende dall'ordine di esecuzione.
  */
 public final class CrossValidationExperiment {
 
@@ -119,24 +114,12 @@ public final class CrossValidationExperiment {
         int seed = foldSeed(fd.repetition(), fd.fold());
         Instances train = fd.train(settings.folds(), seed);
         Instances test = fd.test(settings.folds());
-        // 1. selezione sulla validation interna (split stratificato 80/20 del training esterno)
-        Instances shuffled = new Instances(train);
-        shuffled.randomize(new Random(seed));
-        shuffled.stratify(settings.innerFolds());
-        Instances innerTrain = shuffled.trainCV(settings.innerFolds(), 0);
-        Instances validation = shuffled.testCV(settings.innerFolds(), 0);
-        Selection selection = RecipeSelector.select(
-                new RecipeEvaluator(new EvaluationSplit(innerTrain, validation, settings.seed()), settings.seed()),
-                settings.kValues());
-
-        // 2. tutte le configurazioni sul fold di test
         RecipeEvaluator evaluator = new RecipeEvaluator(new EvaluationSplit(train, test, settings.seed()),
                 settings.seed());
         List<RecipeResult> results = new ArrayList<>();
-        for (ModelConfiguration conf : ModelConfiguration.all()) {
-            results.add(evaluator.evaluate(selection.recipeFor(conf), false));
+        for (Recipe recipe : Recipe.all(settings.kValues())) {
+            results.add(evaluator.evaluate(recipe, false));
         }
-        return new FoldOutcome(fd.repetition(), fd.fold(), train.numInstances(), test.numInstances(),
-                selection, results);
+        return new FoldOutcome(fd.repetition(), fd.fold(), train.numInstances(), test.numInstances(), results);
     }
 }
