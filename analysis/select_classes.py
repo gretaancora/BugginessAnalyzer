@@ -2,7 +2,7 @@
 """Selezione delle due classi della Milestone 4: classifica per NSmells (SonarCloud), filtro e scelta.
 
 Uso (dalla radice del progetto):
-    python3 analysis/select_classes.py <checkout_openjpa> [cartella_output] [--reanalyze]
+    python3 analysis/select_classes.py <checkout_openjpa> [cartella_output] [--reanalyze] [--bytecode]
 
 <checkout_openjpa> e' un checkout del fork https://github.com/gretaancora/openjpa (branch master), fuori da questo
 progetto. La cartella di output di default e' `output`. Le impostazioni vengono da config.properties, cercato come
@@ -24,7 +24,20 @@ Passi:
   3. legge code_smells (= NSmells) per file con api/measures/component_tree;
   4. calcola per ogni classe le metriche del filtro (vedi sotto), ordina, filtra e sceglie le due classi.
 
-File scritti in <cartella_output>/:
+Due analisi SonarCloud, scelte con --bytecode e tenute in progetti e file separati:
+  senza --bytecode  analisi dei soli sorgenti (default). E' la stessa configurazione delle milestone 1-3
+                    (sonar.java.binaries = cartella vuota), progetto <org>_<prefisso>-master, file selection*;
+  con --bytecode    Sonar riceve anche le classi compilate del fork (target/classes di ogni modulo del
+                    checkout) e i jar delle dipendenze esterne, quindi risolve i tipi e applica in modo completo
+                    le regole che ne hanno bisogno. Il bytecode di OpenJPA viene solo dal fork: gli artefatti
+                    org.apache.openjpa sono esclusi dalle librerie, e ogni classe deve avere in target/classes
+                    un .class non piu' vecchio del sorgente (altrimenti l'analisi si ferma).
+                    Progetto <org>_<prefisso>-master-bytecode, file selection_bytecode*. Prima va compilato il fork
+                    (mvn clean install -DskipTests nel checkout). I jar delle dipendenze sono letti con
+                    mvn dependency:build-classpath (serve mvn nel PATH).
+  Le due analisi non si sovrascrivono. Il programma Java delle milestone 1-3 e config.properties non cambiano.
+
+File scritti in <cartella_output>/ (con --bytecode il prefisso e' selection_bytecode):
   selection.txt                    commit analizzato, esito del filtro e le due classi scelte
   selection_sonar.csv              Class, NSmells, SonarNcloc: le misure lette da SonarCloud
   selection_metrics.csv            metriche del filtro per classe
@@ -99,7 +112,10 @@ from tree_sitter import Language, Parser
 
 CONFIG = "config.properties"
 CASE = 2                     # G = 7 -> 7 mod 5 = 2: classi prima+2 e ultima-2
-SONAR_NAME = "master"        # progetto SonarCloud <org>_<prefisso>-master
+SONAR_NAME = "master"        # progetto SonarCloud <org>_<prefisso>-master (analisi dei soli sorgenti)
+SONAR_NAME_BYTECODE = "master-bytecode"   # progetto dell'analisi con le classi compilate (--bytecode)
+LIBRARIES_FILE = "target/sonar-libraries.txt"   # classpath scritto da mvn dependency:build-classpath
+OPENJPA_GROUP = "org.apache.openjpa"            # escluso dalle librerie: il bytecode di OpenJPA e' solo quello del fork
 
 ENGINE_MODULES = ("openjpa-kernel", "openjpa-jdbc", "openjpa-persistence", "openjpa-persistence-jdbc")  # F0
 EXCLUDED_KINDS = {"interface", "annotation", "none"}
@@ -348,28 +364,104 @@ def run_scanner(base_dir: Path, props: dict[str, str], token: str, config: dict[
     sys.exit(f"ceTaskId mancante in {report}")
 
 
-def sonar_smells(root: Path, classes: list[str], config: dict[str, str], reanalyze: bool) -> pd.DataFrame:
+def compiled_classes(root: Path, sources: list[str], classes: list[str]) -> list[str]:
+    """Le cartelle <modulo>/target/classes del checkout del fork, una per <modulo>/src/main/java.
+
+    Il bytecode deve essere quello compilato dai sorgenti analizzati: per ogni classe (tranne package-info) il
+    .class corrispondente deve esistere in target/classes e non essere piu' vecchio del sorgente. Altrimenti il
+    fork e' stato modificato dopo la compilazione, o compilato altrove, e l'analisi si ferma."""
+    binaries = [src[: -len("src/main/java")] + "target/classes" for src in sources]
+    fix = f"Compila il fork: cd {root} && mvn clean install -DskipTests"
+    empty = [b for b in binaries if not (root / b).is_dir()]
+    if empty:
+        sys.exit("Classi compilate mancanti per --bytecode:\n  " + "\n  ".join(empty) + "\n" + fix)
+    missing, stale = [], []
+    for c in classes:
+        if c.endswith(("package-info.java", "module-info.java")):
+            continue
+        i = c.find("src/main/java/")
+        compiled = root / (c[:i] + "target/classes/" + c[i + len("src/main/java/"):-len(".java")] + ".class")
+        if not compiled.is_file():
+            missing.append(c)
+        elif compiled.stat().st_mtime < (root / c).stat().st_mtime:
+            stale.append(c)
+    if missing or stale:
+        detail = [f"  manca il .class: {c}" for c in missing[:10]] + [f"  .class piu' vecchio del sorgente: {c}"
+                                                                    for c in stale[:10]]
+        sys.exit(f"Il bytecode in target/classes non corrisponde ai sorgenti del fork ({len(missing)} classi senza "
+                 f".class, {len(stale)} con .class piu' vecchio):\n" + "\n".join(detail) + "\n" + fix)
+    return binaries
+
+
+def dependency_jars(root: Path, sources: list[str]) -> list[str]:
+    """I jar delle dipendenze dei moduli analizzati, letti con mvn dependency:build-classpath.
+
+    Esclusi tutti gli artefatti org.apache.openjpa: un modulo che dipende da un altro modulo di OpenJPA lo
+    risolverebbe come jar da ~/.m2 (o da un repository di snapshot Apache), cioe' bytecode che potrebbe non essere
+    quello del fork. Cosi' i tipi di OpenJPA si risolvono solo dalle classi compilate del fork (sonar.java.binaries)."""
+    modules = sorted({src[: -len("/src/main/java")] or "." for src in sources})
+    cmd = ["mvn.cmd" if os.name == "nt" else "mvn", "-q", "-B", "-pl", ",".join(modules),
+           "dependency:build-classpath", f"-Dmdep.outputFile={LIBRARIES_FILE}",
+           f"-Dmdep.excludeGroupIds={OPENJPA_GROUP}"]
+    print(f"Lettura delle dipendenze con Maven ({len(modules)} moduli)...", flush=True)
+    try:
+        done = subprocess.run(cmd, cwd=root, capture_output=True, text=True)
+    except FileNotFoundError:
+        sys.exit("mvn non trovato nel PATH: serve per leggere i jar delle dipendenze (--bytecode)")
+    if done.returncode != 0:
+        tail = "\n".join((done.stdout + done.stderr).splitlines()[-25:])
+        sys.exit(f"mvn dependency:build-classpath terminato con codice {done.returncode}. "
+                 f"Hai eseguito mvn clean install -DskipTests nel fork?\n{tail}")
+    jars = set()
+    for m in modules:
+        f = root / m / LIBRARIES_FILE
+        if f.is_file():
+            for entry in f.read_text(encoding="utf-8").strip().split(os.pathsep):
+                in_repo_openjpa = "/" + OPENJPA_GROUP.replace(".", "/") + "/" in Path(entry).as_posix()
+                if entry.endswith(".jar") and Path(entry).is_file() and not in_repo_openjpa:
+                    jars.add(str(Path(entry).resolve()))
+    if not jars:
+        sys.exit("Nessun jar di dipendenza trovato: controlla l'output di mvn dependency:build-classpath")
+    return sorted(jars)
+
+
+def sonar_smells(root: Path, classes: list[str], config: dict[str, str], reanalyze: bool,
+                 bytecode: bool = False) -> pd.DataFrame:
     token = read_token(config)
     org = config["sonar.organization"]
     sonar = SonarCloud(config["sonar.host.url"], org, token)
     if not sonar.token_is_valid():
         sys.exit("SonarCloud non riconosce il token")
-    key = f"{org}_{config['sonar.project.prefix']}-{SONAR_NAME}"
-    name = f"OpenJPA {SONAR_NAME} (BugginessAnalyzer)"
+    sonar_name = SONAR_NAME_BYTECODE if bytecode else SONAR_NAME
+    key = f"{org}_{config['sonar.project.prefix']}-{sonar_name}"
+    name = f"OpenJPA {sonar_name} (BugginessAnalyzer)"
+    print(f"Progetto SonarCloud: {key} ({'sorgenti + classi compilate' if bytecode else 'soli sorgenti'})",
+          flush=True)
     created = sonar.ensure_project(key, name)
     if created or reanalyze or not sonar.has_analysis(key):
-        (root / EMPTY_BINARIES).mkdir(exist_ok=True)
+        sources = source_dirs(classes)
         props = {
             "sonar.host.url": sonar.host, "sonar.organization": org, "sonar.projectKey": key,
-            "sonar.projectName": name, "sonar.sources": ",".join(source_dirs(classes)),
-            "sonar.inclusions": "**/*.java", "sonar.java.binaries": EMPTY_BINARIES,
+            "sonar.projectName": name, "sonar.sources": ",".join(sources),
+            "sonar.inclusions": "**/*.java",
             "sonar.sourceEncoding": config.get("sonar.source.encoding", "UTF-8"), "sonar.scm.disabled": "true",
         }
+        if bytecode:
+            binaries = compiled_classes(root, sources, classes)
+            jars = dependency_jars(root, sources)
+            print(f"Classi compilate: {len(binaries)} cartelle; dipendenze: {len(jars)} jar", flush=True)
+            props["sonar.java.binaries"] = ",".join(binaries)
+            props["sonar.java.libraries"] = ",".join(jars)
+        else:
+            (root / EMPTY_BINARIES).mkdir(exist_ok=True)
+            props["sonar.java.binaries"] = EMPTY_BINARIES
         task = run_scanner(root, props, token, config)
         print(f"Analisi inviata (task {task}), attendo l'elaborazione su SonarCloud...", flush=True)
         sonar.wait_for(task, int(config.get("sonar.task.timeout.minutes", "30")))
     else:
         print(f"Il progetto {key} ha gia' un'analisi: la riuso (--reanalyze per rifarla)", flush=True)
+        if bytecode:
+            print("  Attenzione: se nel frattempo hai modificato il codice, rilancia con --reanalyze", flush=True)
     measures = sonar.file_measures(key, ["code_smells", "ncloc"])
     return pd.DataFrame({
         "Class": classes,
@@ -576,7 +668,11 @@ def main() -> None:
     ap.add_argument("openjpa", type=Path, help="checkout del fork di OpenJPA (branch master)")
     ap.add_argument("out", type=Path, nargs="?", default=Path("output"), help="cartella di output (default output)")
     ap.add_argument("--reanalyze", action="store_true", help="rilancia SonarScanner anche se esiste un'analisi")
+    ap.add_argument("--bytecode", action="store_true",
+                    help="analisi con classi compilate e dipendenze (progetto e file separati, prefisso "
+                         "selection_bytecode); richiede il fork compilato")
     a = ap.parse_args()
+    prefix = "selection_bytecode" if a.bytecode else "selection"
 
     config = load_config()
     root = a.openjpa.resolve()
@@ -588,20 +684,21 @@ def main() -> None:
     classes = list_classes(root, config)
     print(f"Commit analizzato: {commit}\nClassi: {len(classes)}", flush=True)
 
-    smells = sonar_smells(root, classes, config, a.reanalyze)
-    smells.to_csv(a.out / "selection_sonar.csv", index=False)
+    smells = sonar_smells(root, classes, config, a.reanalyze, a.bytecode)
+    smells.to_csv(a.out / f"{prefix}_sonar.csv", index=False)
 
     print("Calcolo delle metriche del filtro...", flush=True)
     metrics = pd.DataFrame([{"Class": c, **class_metrics(root / c)} for c in classes])
-    metrics.to_csv(a.out / "selection_metrics.csv", index=False)
+    metrics.to_csv(a.out / f"{prefix}_metrics.csv", index=False)
 
     ranked, kept = rank(metrics, smells)
-    ranked.to_csv(a.out / "selection_ranking_all.csv", index=False)
-    kept.to_csv(a.out / "selection_ranking_filtered.csv", index=False)
+    ranked.to_csv(a.out / f"{prefix}_ranking_all.csv", index=False)
+    kept.to_csv(a.out / f"{prefix}_ranking_filtered.csv", index=False)
 
     x = CASE % 5
     first = ranked.Excluded.str.extract(r"^(F\d)")[0].value_counts().sort_index()
     lines = [f"Commit: {commit}",
+             "Analisi SonarCloud: " + ("sorgenti + classi compilate (--bytecode)" if a.bytecode else "soli sorgenti"),
              f"Classi in classifica: {len(ranked)}; escluse (primo criterio non superato): "
              + ", ".join(f"{k} {v}" for k, v in first.items()) + f"; rimaste: {len(kept)}"]
     for label, r in ((f"prima+{x}", kept.iloc[x]), (f"ultima-{x}", kept.iloc[len(kept) - 1 - x])):
@@ -616,7 +713,7 @@ def main() -> None:
         lines.append(f"  {r.RankFiltered:4d}  NSmells={r.NSmells:<4d} NCLOC={r.NCLOC:<5d} non banali={r.NOM_NonTrivial:<4d} "
                      f"CC>=3={r.NOM_CC3:<4d} {r.Class}{mark}")
     text = "\n".join(lines)
-    (a.out / "selection.txt").write_text(text + "\n", encoding="utf-8")
+    (a.out / f"{prefix}.txt").write_text(text + "\n", encoding="utf-8")
     print(text)
 
 
